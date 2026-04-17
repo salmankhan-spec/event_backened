@@ -30,6 +30,25 @@ Create DB manually (psql):
 
 `uvicorn app.main:app --reload`
 
-## Admin auth
+## Auth
 
-Admin endpoints require header `X-API-Key` matching `ADMIN_API_KEY`.
+### Seeded Super Admin (via migration)
+
+- email: `admin@local`
+- password: `admin12345`
+- first login: `first_login=true` (change password after login)
+
+### Super Admin
+
+- Login: `POST /auth/superadmin/login`
+- Change password: `POST /auth/superadmin/change-password` (Bearer token required)
+- Create organizers: `POST /admin/organizers`
+
+### Organizer
+
+- Request OTP: `POST /auth/organizer/request-otp`
+- Verify OTP: `POST /auth/organizer/verify-otp`
+
+## Backwards compatibility
+
+Older clients can still use `POST /auth/login` (treated as super-admin login with username=email).

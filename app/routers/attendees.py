@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.certificates import render_certificate_pdf
 from app.db import get_session
+from app.deps import Actor, require_organizer_or_super_admin
 from app.emailing import send_email, smtp_enabled
 from app.models import Attendee, CertificateTemplate, Event
 from app.qr import build_qr_payload, make_qr_png_bytes, parse_qr_payload
@@ -21,7 +22,6 @@ from app.schemas import (
     ScanRequest,
     ScanResponse,
 )
-from app.security import AdminDep
 
 router = APIRouter()
 
@@ -39,6 +39,15 @@ def _to_attendee_out(a: Attendee) -> AttendeeOut:
         certificate_sent_at=a.certificate_sent_at,
         created_at=a.created_at,
     )
+
+
+async def _get_event_for_admin(event_id: uuid.UUID, actor: Actor, session: AsyncSession) -> Event:
+    event = await session.get(Event, event_id)
+    if not event:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+    if actor.is_organizer and event.organizer_id != actor.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+    return event
 
 
 @router.post("/events/{event_id}/register", response_model=RegisterResponse)
@@ -85,19 +94,26 @@ async def register(
     return RegisterResponse(attendee=_to_attendee_out(attendee), qr_payload=qr_payload)
 
 
-@router.get("/admin/events/{event_id}/attendees", dependencies=[AdminDep], response_model=list[AttendeeOut])
-async def list_attendees(event_id: uuid.UUID, session: AsyncSession = Depends(get_session)) -> list[AttendeeOut]:
+@router.get("/admin/events/{event_id}/attendees", response_model=list[AttendeeOut])
+async def list_attendees(
+    event_id: uuid.UUID,
+    actor: Actor = Depends(require_organizer_or_super_admin),
+    session: AsyncSession = Depends(get_session),
+) -> list[AttendeeOut]:
+    await _get_event_for_admin(event_id, actor, session)
     rows = await session.execute(select(Attendee).where(Attendee.event_id == event_id).order_by(Attendee.created_at))
     return [_to_attendee_out(a) for a in rows.scalars().all()]
 
 
-@router.post("/admin/events/{event_id}/scan", dependencies=[AdminDep], response_model=ScanResponse)
+@router.post("/admin/events/{event_id}/scan", response_model=ScanResponse)
 async def scan_qr(
     event_id: uuid.UUID,
     payload: ScanRequest,
     background: BackgroundTasks,
+    actor: Actor = Depends(require_organizer_or_super_admin),
     session: AsyncSession = Depends(get_session),
 ) -> ScanResponse:
+    await _get_event_for_admin(event_id, actor, session)
     embedded_event_id, token = parse_qr_payload(payload.payload)
     if not token:
         token = payload.payload.strip()
@@ -156,12 +172,16 @@ async def scan_qr(
     return ScanResponse(attendee=_to_attendee_out(attendee), status="checked_out")
 
 
-@router.get("/admin/attendees/{attendee_id}/certificate", dependencies=[AdminDep])
-async def admin_certificate(attendee_id: uuid.UUID, session: AsyncSession = Depends(get_session)):
+@router.get("/admin/attendees/{attendee_id}/certificate")
+async def admin_certificate(
+    attendee_id: uuid.UUID,
+    actor: Actor = Depends(require_organizer_or_super_admin),
+    session: AsyncSession = Depends(get_session),
+):
     attendee = await session.get(Attendee, attendee_id)
     if not attendee:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attendee not found")
-    event = await session.get(Event, attendee.event_id)
+    event = await _get_event_for_admin(attendee.event_id, actor, session)
     template = (
         await session.execute(select(CertificateTemplate).where(CertificateTemplate.event_id == attendee.event_id))
     ).scalar_one_or_none()
@@ -216,10 +236,11 @@ async def certificate_by_token(token: str, session: AsyncSession = Depends(get_s
     )
 
 
-@router.post("/admin/attendees/{attendee_id}/certificate/dispatch", dependencies=[AdminDep])
+@router.post("/admin/attendees/{attendee_id}/certificate/dispatch")
 async def dispatch_certificate(
     attendee_id: uuid.UUID,
     background: BackgroundTasks,
+    actor: Actor = Depends(require_organizer_or_super_admin),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, str]:
     attendee = await session.get(Attendee, attendee_id)
@@ -228,7 +249,7 @@ async def dispatch_certificate(
     if not attendee.checked_in_at:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Attendance not marked")
 
-    event = await session.get(Event, attendee.event_id)
+    event = await _get_event_for_admin(attendee.event_id, actor, session)
     template = (
         await session.execute(select(CertificateTemplate).where(CertificateTemplate.event_id == attendee.event_id))
     ).scalar_one_or_none()

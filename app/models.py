@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import enum
 import uuid
 from datetime import datetime
 
@@ -12,10 +13,55 @@ class Base(DeclarativeBase):
     pass
 
 
+class UserRole(str, enum.Enum):
+    SUPER_ADMIN = "super_admin"
+    ORGANIZER = "organizer"
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    role: Mapped[str] = mapped_column(String(32), index=True)
+
+    email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
+    name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
+    password_hash: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    first_login: Mapped[bool] = mapped_column(Boolean(), default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean(), default=True)
+
+    created_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+
+    created_by: Mapped["User | None"] = relationship(remote_side=[id])
+    events: Mapped[list["Event"]] = relationship(back_populates="organizer")
+
+
+class LoginOtp(Base):
+    __tablename__ = "login_otps"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"))
+
+    otp_hash: Mapped[str] = mapped_column(String(64), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+
+    user: Mapped[User] = relationship()
+
+
 class Event(Base):
     __tablename__ = "events"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    organizer_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     title: Mapped[str] = mapped_column(String(200))
     description: Mapped[str | None] = mapped_column(Text(), nullable=True)
     location: Mapped[str | None] = mapped_column(String(200), nullable=True)
@@ -24,6 +70,7 @@ class Event(Base):
     is_closed: Mapped[bool] = mapped_column(Boolean(), default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
 
+    organizer: Mapped[User | None] = relationship(back_populates="events")
     attendees: Mapped[list["Attendee"]] = relationship(back_populates="event", cascade="all, delete-orphan")
     template: Mapped["CertificateTemplate | None"] = relationship(
         back_populates="event", cascade="all, delete-orphan", uselist=False
@@ -76,4 +123,3 @@ class CertificateTemplate(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
 
     event: Mapped[Event] = relationship(back_populates="template")
-

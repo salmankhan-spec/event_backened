@@ -9,17 +9,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.certificates import render_certificate_pdf
 from app.db import get_session
+from app.deps import Actor, require_organizer, require_organizer_or_super_admin
 from app.emailing import send_email, smtp_enabled
 from app.models import Attendee, CertificateTemplate, Event
 from app.schemas import EventCreate, EventOut
-from app.security import AdminDep
 
 router = APIRouter()
 
 
-@router.post("/admin/events", dependencies=[AdminDep], response_model=EventOut)
-async def create_event(payload: EventCreate, session: AsyncSession = Depends(get_session)) -> Event:
+@router.post("/admin/events", response_model=EventOut)
+async def create_event(
+    payload: EventCreate,
+    actor: Actor = Depends(require_organizer),
+    session: AsyncSession = Depends(get_session),
+) -> Event:
     event = Event(
+        organizer_id=actor.id,
         title=payload.title,
         description=payload.description,
         location=payload.location,
@@ -33,9 +38,15 @@ async def create_event(payload: EventCreate, session: AsyncSession = Depends(get
     return event
 
 
-@router.get("/admin/events", dependencies=[AdminDep], response_model=list[EventOut])
-async def list_events(session: AsyncSession = Depends(get_session)) -> list[Event]:
-    rows = await session.execute(select(Event).order_by(Event.created_at.desc()))
+@router.get("/admin/events", response_model=list[EventOut])
+async def list_events(
+    actor: Actor = Depends(require_organizer_or_super_admin),
+    session: AsyncSession = Depends(get_session),
+) -> list[Event]:
+    q = select(Event).order_by(Event.created_at.desc())
+    if actor.is_organizer:
+        q = q.where(Event.organizer_id == actor.id)
+    rows = await session.execute(q)
     return list(rows.scalars().all())
 
 
@@ -47,12 +58,17 @@ async def get_event(event_id: uuid.UUID, session: AsyncSession = Depends(get_ses
     return event
 
 
-@router.post("/admin/events/{event_id}/close", dependencies=[AdminDep])
+@router.post("/admin/events/{event_id}/close")
 async def close_event(
-    event_id: uuid.UUID, background: BackgroundTasks, session: AsyncSession = Depends(get_session)
+    event_id: uuid.UUID,
+    background: BackgroundTasks,
+    actor: Actor = Depends(require_organizer_or_super_admin),
+    session: AsyncSession = Depends(get_session),
 ) -> dict[str, int | str]:
     event = await session.get(Event, event_id)
     if not event:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+    if actor.is_organizer and event.organizer_id != actor.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
     if event.is_closed:
         return {"status": "already_closed", "queued": 0}
@@ -60,7 +76,9 @@ async def close_event(
     event.is_closed = True
     await session.commit()
 
-    template = (await session.execute(select(CertificateTemplate).where(CertificateTemplate.event_id == event_id))).scalar_one_or_none()
+    template = (
+        await session.execute(select(CertificateTemplate).where(CertificateTemplate.event_id == event_id))
+    ).scalar_one_or_none()
     if not template:
         template = CertificateTemplate(event_id=event_id)
         session.add(template)

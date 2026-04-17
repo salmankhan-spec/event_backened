@@ -10,9 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.certificates import render_certificate_pdf
 from app.db import get_session
+from app.deps import Actor, require_organizer_or_super_admin
 from app.models import Attendee, CertificateTemplate, Event
 from app.schemas import TemplateOut, TemplateUpsert
-from app.security import AdminDep
 
 router = APIRouter()
 
@@ -31,21 +31,36 @@ def _to_out(t: CertificateTemplate) -> TemplateOut:
     )
 
 
-@router.get("/admin/events/{event_id}/template", dependencies=[AdminDep], response_model=TemplateOut)
-async def get_template(event_id: uuid.UUID, session: AsyncSession = Depends(get_session)) -> TemplateOut:
+async def _get_event_for_admin(event_id: uuid.UUID, actor: Actor, session: AsyncSession) -> Event:
+    event = await session.get(Event, event_id)
+    if not event:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+    if actor.is_organizer and event.organizer_id != actor.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+    return event
+
+
+@router.get("/admin/events/{event_id}/template", response_model=TemplateOut)
+async def get_template(
+    event_id: uuid.UUID,
+    actor: Actor = Depends(require_organizer_or_super_admin),
+    session: AsyncSession = Depends(get_session),
+) -> TemplateOut:
+    await _get_event_for_admin(event_id, actor, session)
     t = (await session.execute(select(CertificateTemplate).where(CertificateTemplate.event_id == event_id))).scalar_one_or_none()
     if not t:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found")
     return _to_out(t)
 
 
-@router.put("/admin/events/{event_id}/template", dependencies=[AdminDep], response_model=TemplateOut)
+@router.put("/admin/events/{event_id}/template", response_model=TemplateOut)
 async def upsert_template(
-    event_id: uuid.UUID, payload: TemplateUpsert, session: AsyncSession = Depends(get_session)
+    event_id: uuid.UUID,
+    payload: TemplateUpsert,
+    actor: Actor = Depends(require_organizer_or_super_admin),
+    session: AsyncSession = Depends(get_session),
 ) -> TemplateOut:
-    event = await session.get(Event, event_id)
-    if not event:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+    await _get_event_for_admin(event_id, actor, session)
 
     t = (await session.execute(select(CertificateTemplate).where(CertificateTemplate.event_id == event_id))).scalar_one_or_none()
     if not t:
@@ -61,11 +76,13 @@ async def upsert_template(
     return _to_out(t)
 
 
-@router.get("/admin/events/{event_id}/template/preview.pdf", dependencies=[AdminDep])
-async def preview_template_pdf(event_id: uuid.UUID, session: AsyncSession = Depends(get_session)):
-    event = await session.get(Event, event_id)
-    if not event:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+@router.get("/admin/events/{event_id}/template/preview.pdf")
+async def preview_template_pdf(
+    event_id: uuid.UUID,
+    actor: Actor = Depends(require_organizer_or_super_admin),
+    session: AsyncSession = Depends(get_session),
+):
+    event = await _get_event_for_admin(event_id, actor, session)
 
     t = (await session.execute(select(CertificateTemplate).where(CertificateTemplate.event_id == event_id))).scalar_one_or_none()
     if not t:
