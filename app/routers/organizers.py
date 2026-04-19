@@ -51,7 +51,7 @@ async def create_organizer(
         email=str(payload.email).lower(),
         name=payload.name,
         password_hash=None,
-        first_login=False,
+        first_login=True,
         is_active=True,
         created_by_id=actor.id,
     )

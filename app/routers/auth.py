@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import Actor, require_super_admin
+from app.deps import Actor, require_organizer, require_super_admin
 from app.emailing import send_email, smtp_enabled
 from app.models import LoginOtp, User
 from app.security import create_access_token, hash_otp, hash_password, verify_password
@@ -204,6 +204,44 @@ async def organizer_verify_otp(payload: OrganizerVerifyOtp, session: AsyncSessio
 
     otp.consumed_at = now
     await session.commit()
+
+    expires_in = 60 * 60 * 12
+    token = create_access_token(payload={"sub": str(user.id), "role": user.role}, expires_in_seconds=expires_in)
+    return TokenResponse(access_token=token, expires_in=expires_in, role=user.role, first_login=bool(user.first_login))
+
+
+class OrganizerSetPasswordRequest(BaseModel):
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+@router.post("/auth/organizer/set-password", response_model=dict)
+async def organizer_set_password(
+    payload: OrganizerSetPasswordRequest,
+    actor: Actor = Depends(require_organizer),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, str]:
+    user = actor.user
+    user.password_hash = hash_password(payload.new_password)
+    user.first_login = False
+    await session.commit()
+    return {"status": "ok"}
+
+
+class OrganizerPasswordLoginRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1)
+
+
+@router.post("/auth/organizer/login", response_model=TokenResponse)
+async def organizer_password_login(
+    payload: OrganizerPasswordLoginRequest, session: AsyncSession = Depends(get_session)
+) -> TokenResponse:
+    email = str(payload.email).lower()
+    user = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
+    if not user or not user.is_active or user.role != "organizer" or not user.password_hash:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+    if not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
 
     expires_in = 60 * 60 * 12
     token = create_access_token(payload={"sub": str(user.id), "role": user.role}, expires_in_seconds=expires_in)
